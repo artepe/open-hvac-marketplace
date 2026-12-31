@@ -6,9 +6,9 @@
   "codeowners": ["@artepe"],
   "config_flow": true,
   "connectivity": ["modbus", "network", "serial"],
-  "documentation": "https://github.com/artepe/Open-HVAC/blob/main/docs/HOME_ASSISTANT.md",
+  "documentation": "https://github.com/artepe/open-hvac-marketplace",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/artepe/Open-HVAC/issues",
-  "version": "1.2.0"
+  "issue_tracker": "https://github.com/artepe/open-hvac-marketplace/issues",
+  "version": "1.2.1"
 }
