@@ -32,5 +32,6 @@ jobs:
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$VERSION" = "$(jq -r .version custom_components/open_hvac/manifest.json)"
+          grep -Fq "/tree/$VERSION#readme" RELEASE_NOTES.md
           gh release create "$VERSION" --target "$GITHUB_SHA" --title "Open HVAC $VERSION" \
-            --notes "See the [Open-HVAC changelog](https://github.com/artepe/Open-HVAC/blob/main/CHANGELOG.md)."
+            --notes-file RELEASE_NOTES.md

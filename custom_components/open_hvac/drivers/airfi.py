@@ -91,53 +91,25 @@ def check_control(snapshot):
         raise ValueError("Fan is stopped or a level change is in progress")
 
 
-def change(bus, key, value, *, expected, confirmed=False, backup=None):
-    """Write one documented setting once. A failed readback must not trigger a retry."""
-    if confirmed is not True or (key != "fan_level" and key not in PRESETS):
-        raise ValueError("Confirm one supported fan setting")
-    low, high = (1, 5) if key == "fan_level" else (25, 100)
+def change(bus, key, value, *, expected, confirmed=False):
+    """Apply a single ordinary fan level and check both reported values."""
+    if confirmed is not True or key != "fan_level":
+        raise ValueError("Confirm the fan level")
     for n in (value, expected):
-        if type(n) is not int or not low <= n <= high:
-            raise ValueError(f"Expected whole numbers from {low} to {high}")
-    if key in PRESETS and not callable(backup):
-        raise ValueError("Motor presets require a backup")
+        if type(n) is not int or not 1 <= n <= 5:
+            raise ValueError("Expected whole numbers from 1 to 5")
     data = snapshot(bus)
     check_control(data)
-    if expected != data[key]:
+    if expected != data["fan_level"]:
         raise ValueError("The setting changed since the last reading")
     if expected == value:
         return expected
-    if key == "fan_level":
-        address = 1
-    else:
-        if not data["separate"]:
-            raise ValueError("The unit uses a shared correction")
-        motor, stage = key.split("_")
-        if ((stage != "5" and value > data[f"{motor}_5"]) or
-                (stage == "5" and value < max(data[f"{motor}_{n}"] for n in range(1, 5)))):
-            raise ValueError("Preset 5 is the motor maximum")
-        address = PRESETS[key][0]
-        original = {k: data[k] for k in PRESETS}
-        backup(original.copy())
-        # A file sync may take time. Recheck the operating state and the entire
-        # table, including the maximum used to validate this motor.
-        fresh = snapshot(bus)
-        check_control(fresh)
-        if (not fresh["separate"] or fresh["fan_level"] != data["fan_level"] or
-                any(fresh[k] != v for k, v in original.items())):
-            raise ValueError("Fan settings changed during backup")
-    if _words(bus, 3, address, 1)[0] != expected:
+    if _words(bus, 3, 1, 1)[0] != expected:
         raise ValueError("Setting changed before write")
-    bus.write(address, [value], 6)
+    bus.write(1, [value], 6)
     time.sleep(.6)
-    if key == "fan_level":
-        if _words(bus, 3, address, 1)[0] != value:
-            raise ValueError("Setting readback failed. Check the unit before retrying")
-        if _words(bus, 4, 24, 1)[0] != value:
-            raise ValueError("Requested and reported levels differ. Inspect the panel")
-    else:
-        table = _words(bus, 3, 35, 11)
-        desired = {**original, key: value}
-        if table[10] or any(table[reg-35] != desired[k] for k, (reg, _) in PRESETS.items()):
-            raise ValueError("Motor preset readback failed. Check the unit before retrying")
+    if _words(bus, 3, 1, 1)[0] != value:
+        raise ValueError("Setting readback failed. Check the unit before retrying")
+    if _words(bus, 4, 24, 1)[0] != value:
+        raise ValueError("Requested and reported levels differ. Inspect the panel")
     return value

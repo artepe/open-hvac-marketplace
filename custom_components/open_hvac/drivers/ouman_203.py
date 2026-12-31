@@ -5,7 +5,6 @@ Addresses are stored one-based, as in the tables. Not yet tested on hardware.
 from __future__ import annotations
 import re
 from dataclasses import dataclass
-from decimal import Decimal
 
 @dataclass(frozen=True)
 class Register:
@@ -17,7 +16,7 @@ class Register:
     unit: str | None = "°C"
     minimum: float | None = None
     maximum: float | None = None
-    writable: bool = False
+    setpoint: bool = False  # Used for read range checks only
     area: str = "holding"  # holding (FC03) or input (FC04)
     offset: float = 0.0  # Read-only engineering-unit correction, e.g. centikelvin
     invalid_raw_values: tuple[int, ...] = ()  # Raw values that mean no data
@@ -131,7 +130,7 @@ def settings(model, firmware):
     if model in VERSIONS:
         if firmware != VERSIONS[model]:
             raise ValueError("Firmware does not match the register table")
-        return tuple(p for p in PROFILE_MAPS[model] if p.writable)
+        return tuple(p for p in PROFILE_MAPS[model] if p.setpoint)
     if model == "EH-203":
         eh203_profile(firmware)
     elif model in ("EH-201/V", "EH-201/L"):
@@ -140,55 +139,3 @@ def settings(model, firmware):
     else:
         raise ValueError("Unsupported controller")
     return _LEGACY[model]
-
-
-def verify_modbus200(client, model, firmware):
-    """Compare FC43 basic identification with the panel (MODBUS-200 manual, p. 24)."""
-    identify = getattr(client, "identify", None)
-    if not callable(identify):
-        raise ValueError("An FC43-capable client is required for MODBUS-200 controls")
-    response = identify()
-    objects = response.get("objects") if isinstance(response, dict) else None
-    if not isinstance(objects, dict) or not all(isinstance(objects.get(k), str) for k in ("0", "1", "2")):
-        raise ValueError("Incomplete MODBUS-200 identification")
-    vendor, product, version = (objects[k].strip().upper() for k in ("0", "1", "2"))
-    # The card reports e.g. 201L and 144 for EH-201/L version 1.44.
-    code = model.removeprefix("EH-").replace("/", "")
-    if vendor != "OUMAN" or product not in (code, model):
-        raise ValueError("MODBUS-200 controller model mismatch")
-    panel = firmware.strip().upper()
-    if version not in (panel, panel.replace(".", "")):
-        raise ValueError("MODBUS-200 firmware mismatch")
-
-
-def write_setting(client, model, firmware, key, value, *, expected):
-    """Write one setpoint. Expected must be the current panel value in degrees C."""
-    point = next((p for p in settings(model, firmware) if p.key == key), None)
-    if point is None:
-        raise ValueError("No writable setting for this model and key")
-
-    def raw(number):
-        if type(number) not in (int, float) or not point.minimum <= number <= point.maximum:
-            raise ValueError("Outside documented setting range")
-        scaled = Decimal(str(number)) * 10 ** point.decimals
-        if scaled != scaled.to_integral_value():
-            raise ValueError("Unsupported precision")
-        return int(scaled)
-
-    before, target = raw(expected), raw(value)
-    offset = point.address - 1
-
-    def read():
-        if model in _LEGACY and client.read(400, 1, 3) != [0]:
-            raise RuntimeError("MODBUS-200 is synchronizing. Check the panel")
-        return client.read(offset, 1, 3)
-
-    if read() != [before]:
-        raise ValueError("Panel value, address or scaling mismatch")
-    if target != before:
-        if model in _LEGACY:
-            verify_modbus200(client, model, firmware)
-        client.write(offset, [target], function=6 if model in _LEGACY else 16)
-        if read() != [target]:
-            raise RuntimeError("Unconfirmed change. Inspect the panel before retrying")
-    return target / 10 ** point.decimals

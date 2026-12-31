@@ -11,7 +11,7 @@
       },
       "connection": {
         "title": "Connect {model}",
-        "description": "For Ouman, close other serial tools before setup. For NIBE, enter the sender’s IPv4 address and the local UDP port. The telemetry sensor turns on when valid measurements arrive.",
+        "description": "Close other serial tools before setup. For NIBE, enter the sender’s IPv4 address and the local UDP port. Setup checks the listening port. The telemetry sensor turns on only when valid measurements arrive.",
         "data": {
           "device": "Serial device path",
           "unit_id": "Modbus unit ID",
@@ -20,21 +20,26 @@
           "port": "Port",
           "map_json": "Ouflex point map",
           "firmware": "Controller application or firmware version",
-          "assume_f1355": "I verified the F1355 model on the display. Accept readings without product information."
+          "assume_f1355": "I verified the F1355 model on the display. Accept readings without product information.",
+          "acknowledge_alarms": "I have verified that alarms reach me independently of the local buzzer"
         },
         "data_description": {
           "unit_id": "On an Ouflex it belongs to the application on the controller: 9 with EK1, 1 with the factory application.",
-          "map_json": "Paste an Open-HVAC JSON map or Ounet XML for this application. Ouflex A requires a map. For the original Ouflex, leave this blank to import over FTP."
+          "map_json": "Paste an Open-HVAC JSON map or Ounet XML for this application. Ouflex A requires a map. For the original Ouflex, leave this blank to import over FTP.",
+          "acknowledge_alarms": "The MODBUS-200 card automatically acknowledges alarms when it updates registers 254 and 255. This can silence the local buzzer even during monitoring. Verify a separate alarm route before you connect."
         }
       },
       "setpoints": {
-        "title": "Changes to settings",
-        "description": "Changes are optional. To allow them, check the model, version and address of {model} on the controller. Pick a setting, enter the value that the controller's own panel shows for it now, and confirm. The value must match a fresh reading. A MODBUS-200 gateway must also pass FC43 identification. To only monitor, clear the first box and save.",
+        "title": "Optional controls for {model}",
+        "description": "Leave changes off to start monitoring. To enable controls, check the device and enter a setting from its own panel. Open HVAC compares it with a fresh reading. Only the Airfi fan level or the supported L1 settings on an EH-800B running 3.1.3 are available.",
         "data": {
           "allow_writes": "Allow changes to settings",
           "confirmed": "I checked the model, version and address on the controller",
           "setting": "Setting to compare",
           "panel_value": "Value on the controller's panel"
+        },
+        "data_description": {
+          "allow_writes": "Enabling controls replaces the corresponding sensors with number or select entities. Check any automations that use them. Repeated setting changes can wear out flash memory. Avoid frequent writes."
         }
       }
     },
@@ -45,67 +50,72 @@
       "ouflex_a_identity": "Check the internal Modbus port and unit ID. The controller must identify itself as Ouman Ouflex A.",
       "map_not_read": "Check the JSON or Ounet XML for this application. Ouflex A requires a pasted map. Automatic import on the original Ouflex needs a local IPv4 address and FTP.",
       "confirm_panel": "Check the controller, confirm it and enter the value from its panel.",
-      "identity_failed": "Could not read the setting from the expected controller. Check the connection, model, firmware and gateway support for EH identification.",
-      "panel_mismatch": "The controller reports another value for that setting. Check the model, version, unit ID and point map.",
-      "map_mismatch": "The controller does not have the registers of this point map. The description stored on the controller can be from an earlier application. Paste a map of the application that runs on it now."
+      "identity_failed": "Could not verify the device or read the setting. Check the model, firmware and connection.",
+      "panel_mismatch": "The reading differs from the value on the panel. Check the device and the selected setting.",
+      "map_mismatch": "The controller does not have the registers of this point map. The description stored on the controller can be from an earlier application. Paste a map of the application that runs on it now.",
+      "alarm_warning": "Confirm independent alarm delivery before connecting the MODBUS-200 card."
     },
     "abort": {
-      "already_configured": "This connection is already configured."
+      "already_configured": "This connection is already configured.",
+      "already_in_progress": "Setup is already in progress for this connection."
     }
   },
   "options": {
     "step": {
       "controls": {
-        "title": "Changes to settings",
-        "description": "Changes are optional. To allow them, check the model, version and address of {model} on the controller. Pick a setting, enter the value that the controller's own panel shows for it now, and confirm. The value must match a fresh reading. A MODBUS-200 gateway must also pass FC43 identification. To only monitor, clear the first box and save.",
+        "title": "Manage controls for {model}",
+        "description": "Clear the first box and save to return to monitoring, even if the device is offline. To enable changes, verify the model and firmware and enter the current fan level or L1 setting from the device panel.",
         "data": {
-          "allow_writes": "Allow changes to settings",
-          "confirmed": "I checked the model, version and address on the controller",
-          "setting": "Setting to compare",
-          "panel_value": "Value on the controller's panel"
+          "allow_writes": "Enable controls for this device",
+          "confirmed": "I verified the connected device and its firmware",
+          "setting": "Device setting to check",
+          "panel_value": "Current value shown on the panel"
+        },
+        "data_description": {
+          "allow_writes": "Switching between monitoring and controls replaces the affected entities. Review your dashboards and automations. Frequent changes can wear out the device’s flash memory."
         }
       },
       "init": {
         "title": "Ouflex settings",
         "menu_options": {
-          "controls": "Changes to settings",
           "points": "Choose points",
           "read_map": "Read the point map from the controller again",
           "paste_map": "Paste a point map"
-        }
+        },
+        "description": "These options only change which readings Home Assistant displays. Both Ouflex profiles are read-only."
       },
       "points": {
-        "title": "Choose points",
-        "description": "Each point that you choose becomes an entity. The number after the name is its register.",
+        "title": "Select registers to monitor",
+        "description": "Each selected point becomes an entity. The register number follows the name. Removing a point also removes its entity. Check any dashboards or automations that use it.",
         "data": {
           "selected_points": "Points"
         }
       },
       "read_map": {
         "title": "Read the point map again",
-        "description": "Do this after the application on the controller has changed. The new map replaces the current one, shows all of its points and turns changes to settings off."
+        "description": "Read a new map after the application changes. This replaces the existing map and selects all points for monitoring."
       },
       "paste_map": {
-        "title": "Paste a point map",
-        "description": "The new map replaces the current one, shows all of its points and turns changes to settings off.",
+        "title": "Replace the point map",
+        "description": "Pasting a new map replaces the current one and selects all points. Check the selected registers against the application on the controller.",
         "data": {
           "map_json": "Open-HVAC JSON map or Ounet XML"
         }
       }
     },
     "error": {
-      "ouflex_a_identity": "Check the internal Modbus port and unit ID. The controller must identify itself as Ouman Ouflex A.",
+      "ouflex_a_identity": "The controller did not identify itself as Ouflex A. Check the internal port and unit ID before replacing the map.",
       "map_not_read": "Check the JSON or Ounet XML for this application. Only the original Ouflex supports automatic import over FTP.",
-      "no_points": "Choose at least one point.",
-      "confirm_panel": "Check the controller, confirm it and enter the value from its panel.",
-      "identity_failed": "Could not read the setting from the expected controller. Check the connection, model, firmware and gateway support for EH identification.",
-      "panel_mismatch": "The controller reports another value for that setting. Check the model, version, unit ID and point map.",
-      "map_mismatch": "The controller does not have the registers of this point map. The description stored on the controller can be from an earlier application. Paste a map of the application that runs on it now.",
-      "cannot_connect": "No valid readings. Check the controller, application version and connection."
+      "no_points": "Select at least one point from the current map.",
+      "confirm_panel": "Select a setting, confirm the device and enter the current panel value to enable controls.",
+      "identity_failed": "The device or setting could not be verified. Leave controls off or check the connection and firmware.",
+      "panel_mismatch": "The current reading does not match your entry. Check the value on the device and try again.",
+      "map_mismatch": "The proposed map includes too many missing registers. Use the map for the application currently running on the controller.",
+      "cannot_connect": "No valid readings were returned for this map. Check the connection and the configured registers."
     },
     "abort": {
       "read_only": "This profile only supports monitoring.",
-      "nothing_to_change": "The point map has no settings that can be changed."
+      "nothing_to_change": "No verified controls are available for this device. Check the model, firmware and connection."
     }
   }
 }

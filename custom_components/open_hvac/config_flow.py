@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from ftplib import all_errors as FTP_ERRORS
+from ipaddress import ip_address
 import json
 import socket
 
@@ -13,12 +14,13 @@ import voluptuous as vol
 
 from . import DOMAIN, ouman
 from .drivers.ftp_map import fetch_application_map
-from .profiles import (CONTROLLABLE, OUFLEX_MODELS, PROFILES, TCP_MODELS, TCP_PROFILES, UDP_PORTS,
-                       connection, endpoint, ouflex_map, pasted_map)
+from .profiles import (CONTROLLABLE, CONTROL_VERSION, OUFLEX_MODELS, PROFILES, TCP_MODELS, TCP_PROFILES,
+                       UDP_PORTS, connection, endpoint, ouflex_map, pasted_map, writes_enabled)
 
 READ_ERRORS = (OSError, ValueError, RuntimeError, ouman.modbus.ModbusError, ouman.c203_rtu.DeviceException)
 MAP_ERRORS = (ValueError, KeyError, TypeError, *FTP_ERRORS)
 MULTILINE = selector.TextSelector(selector.TextSelectorConfig(multiline=True))
+MODBUS_200 = ("EH-201/V", "EH-201/L", "EH-203")
 
 
 def integer(low, high):
@@ -49,12 +51,31 @@ def schema(profile):
             fields[vol.Required("map_json")] = MULTILINE
         elif profile in TCP_MODELS:
             fields[vol.Required("firmware")] = str
+            if profile in MODBUS_200:
+                fields[vol.Required("acknowledge_alarms", default=False)] = bool
     else:
         fields[vol.Required("device")] = str
         if profile == "c203_rtu":
             fields[vol.Required("unit_id", default=10)] = integer(1, 247)
             fields[vol.Required("bridge", default=False)] = bool
     return vol.Schema(fields)
+
+
+def tcp_endpoint(data):
+    """Compare connection details, including earlier entries with mixed-case hosts."""
+    host = data["host"].strip().removesuffix(".")
+    try:
+        host = str(ip_address(host))
+    except ValueError:
+        host = host.casefold()
+    return host, data["port"], data["unit_id"]
+
+
+def control_options(enabled):
+    """Only a successful panel comparison grants the current control version."""
+    if enabled is True:
+        return {"allow_writes": True, "control_version": CONTROL_VERSION}
+    return {"allow_writes": False}
 
 
 def controller_map(host):
@@ -71,18 +92,24 @@ def check_connection(data):
 
 
 async def ask_controls(flow, step, data, user_input, *, default, lock=None):
-    """Ask whether settings may be changed. Returns the answer as a bool, or a form to show.
-
-    Returns None when the controller has nothing to change. Changes are allowed only when a value read from the controller's own panel matches a fresh
-    reading. A wrong model, version, unit ID or point map does not pass that.
-    """
+    """Require a fresh panel match for enabling. Disabling never needs a connection."""
+    if user_input is not None and user_input.get("allow_writes") is not True:
+        return False
     profile, errors = data["profile"], {}
-    choices = await flow.hass.async_add_executor_job(ouman.comparable, data)
+    try:
+        async with lock or nullcontext():
+            choices = await flow.hass.async_add_executor_job(ouman.comparable, data)
+    except READ_ERRORS:
+        choices = None
     if not choices:
-        return None
+        if not default:
+            return None
+        # A previous grant must remain revocable even after a controller swap.
+        return flow.async_show_form(
+            step_id=step, errors={"base": "identity_failed"},
+            data_schema=vol.Schema({vol.Required("allow_writes", default=False): bool}),
+            description_placeholders={"model": PROFILES[profile].split(" · ")[0]})
     if user_input is not None:
-        if user_input["allow_writes"] is not True:
-            return False
         if (user_input.get("confirmed") is not True or "panel_value" not in user_input
                 or user_input.get("setting") not in choices):
             errors["base"] = "confirm_panel"
@@ -105,24 +132,45 @@ async def ask_controls(flow, step, data, user_input, *, default, lock=None):
     if user_input is not None:
         form = flow.add_suggested_values_to_schema(form, user_input)
     model = PROFILES[profile].split(" · ")[0]
-    if profile in TCP_MODELS:
-        model = f"{model}, version {data['firmware']}"
     return flow.async_show_form(step_id=step, errors=errors, data_schema=form,
                                 description_placeholders={"model": model})
 
 
 class OpenHVACFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
+    _tcp_key = None
 
     @classmethod
     @callback
     def async_supports_options_flow(cls, config_entry):
-        return config_entry.data["profile"] in (*CONTROLLABLE, "ouflex_a")
+        return config_entry.data["profile"] in (*CONTROLLABLE, *OUFLEX_MODELS)
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
         return OuflexOptions() if config_entry.data["profile"] in OUFLEX_MODELS else ControlOptions()
+
+    def is_matching(self, other_flow):
+        return self._tcp_key is not None and self._tcp_key == other_flow._tcp_key
+
+    @callback
+    def _tcp_configured(self):
+        return any(entry.data.get("profile") in TCP_PROFILES and tcp_endpoint(entry.data) == self._tcp_key
+                   for entry in self._async_current_entries(include_ignore=False))
+
+    async def _claim_connection(self, data):
+        """Only use a TCP address to prevent duplicate connections, not as the device ID."""
+        uid = await self.hass.async_add_executor_job(endpoint, data)
+        if self.profile in TCP_PROFILES:
+            self._tcp_key = tcp_endpoint(data)
+            if self._tcp_configured():
+                return self.async_abort(reason="already_configured")
+            if self.hass.config_entries.flow.async_has_matching_flow(self):
+                return self.async_abort(reason="already_in_progress")
+        else:
+            await self.async_set_unique_id(uid)
+            self._abort_if_unique_id_configured()
+        return None
 
     async def async_step_user(self, user_input=None):
         if user_input is not None:
@@ -138,20 +186,26 @@ class OpenHVACFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             data = {k: v.strip() if isinstance(v, str) else v for k, v in user_input.items()}
             data["profile"] = self.profile
-            try:
-                uid = await self.hass.async_add_executor_job(endpoint, data)
-            except ValueError:
-                errors["base"] = "invalid_config"
+            acknowledged = data.pop("acknowledge_alarms", False)
+            if self.profile in MODBUS_200 and acknowledged is not True:
+                errors["acknowledge_alarms"] = "alarm_warning"
             else:
-                await self.async_set_unique_id(uid)
-                self._abort_if_unique_id_configured()
-                errors = await self._connect(data)
+                try:
+                    abort = await self._claim_connection(data)
+                except ValueError:
+                    errors["base"] = "invalid_config"
+                else:
+                    if abort:
+                        return abort
+                    errors = await self._connect(data)
                 if not errors:
                     if self.profile in CONTROLLABLE:
                         self.connection_data = data
                         return await self.async_step_setpoints()
                     return self.async_create_entry(title=PROFILES[self.profile], data=data)
-            form = self.add_suggested_values_to_schema(form, user_input)
+            self._tcp_key = None
+            form = self.add_suggested_values_to_schema(
+                form, {k: v for k, v in user_input.items() if k != "acknowledge_alarms"})
         return self.async_show_form(step_id="connection", data_schema=form, errors=errors,
                                     description_placeholders={"model": PROFILES[self.profile]})
 
@@ -174,14 +228,18 @@ class OpenHVACFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return {}
 
     async def async_step_setpoints(self, user_input=None):
-        """Offer known Modbus setpoints by default, but verify the actual panel before enabling."""
+        """Monitor by default. Allow an explicit opt-in on supported controllers only."""
         data = self.connection_data
-        answer = await ask_controls(self, "setpoints", data, user_input, default=self.profile in TCP_MODELS)
+        answer = await ask_controls(self, "setpoints", data, user_input, default=False)
         if isinstance(answer, dict):
             return answer
-        self._abort_if_unique_id_configured()
+        if self._tcp_key is not None:
+            if self._tcp_configured():
+                return self.async_abort(reason="already_configured")
+        else:
+            self._abort_if_unique_id_configured()
         return self.async_create_entry(title=PROFILES[self.profile], data=data,
-                                       options={"allow_writes": answer is True})
+                                       options=control_options(answer))
 
 
 class ControlOptions(config_entries.OptionsFlowWithReload):
@@ -198,21 +256,21 @@ class ControlOptions(config_entries.OptionsFlowWithReload):
         answer = await ask_controls(
             self, "controls", connection(entry), user_input,
             lock=entry.runtime_data.lock if loaded else None,
-            default=entry.options.get("allow_writes", entry.data["profile"] in TCP_MODELS))
+            default=writes_enabled(entry))
         if answer is None:
             return self.async_abort(reason="nothing_to_change")
         if isinstance(answer, dict):
             return answer
-        return self.async_create_entry(data={**entry.options, "allow_writes": answer})
+        return self.async_create_entry(data=control_options(answer))
 
 
-class OuflexOptions(ControlOptions):
-    """The point map and the selection can also be changed. A new map turns changes off."""
+class OuflexOptions(config_entries.OptionsFlowWithReload):
+    """Both Ouflex profiles are monitoring only, even after an upgrade."""
 
     async def async_step_init(self, user_input=None):
         if self.config_entry.data["profile"] == "ouflex_a":
             return self.async_show_menu(step_id="init", menu_options=["points", "paste_map"])
-        return self.async_show_menu(step_id="init", menu_options=["controls", "points", "read_map", "paste_map"])
+        return self.async_show_menu(step_id="init", menu_options=["points", "read_map", "paste_map"])
 
     async def _checked_map(self, load, source):
         """Load a map and see that the controller has its registers. Returns (map, errors)."""
@@ -239,7 +297,7 @@ class OuflexOptions(ControlOptions):
         if source is not None:
             text, errors = await self._checked_map(load, source)
             if not errors:
-                # Everything in a new map is shown, and its settings must be verified again.
+                # Reset the selection and discard obsolete control permissions.
                 return self.async_create_entry(data={"map_json": text, "allow_writes": False})
         return self.async_show_form(step_id=step, errors=errors, data_schema=vol.Schema(fields))
 
@@ -259,8 +317,12 @@ class OuflexOptions(ControlOptions):
         _, points = await self.hass.async_add_executor_job(ouflex_map, data["map_json"])
         names = {p.key: f"{p.name} ({p.address})" for p in points}
         if user_input is not None:
-            if user_input["selected_points"]:
-                return self.async_create_entry(data={**entry.options, **user_input})
+            selected = user_input["selected_points"]
+            if selected and all(key in names for key in selected):
+                options = {"selected_points": selected, "allow_writes": False}
+                if "map_json" in entry.options:
+                    options["map_json"] = entry.options["map_json"]
+                return self.async_create_entry(data=options)
             errors["base"] = "no_points"
         return self.async_show_form(step_id="points", errors=errors, data_schema=vol.Schema({
             vol.Required("selected_points", default=data.get("selected_points", list(names))):

@@ -14,6 +14,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import ouman
+from .drivers.ouman import ControlIdentityError
 from .nibe import Receiver
 from .service import Visit, valid_number
 from .profiles import UDP_PORTS, connection
@@ -52,9 +53,7 @@ async def _wait_for_io(worker):
 class ControllerCoordinator(DataUpdateCoordinator):
     def __init__(self, hass, entry):
         self.push = entry.data["profile"] in UDP_PORTS
-        # A previous setup checkbox alone did not verify a panel reading.
-        self.connection = {**connection(entry), "journal": hass.config.path(
-            ".storage", f"open_hvac_{entry.entry_id}.jsonl")}
+        self.connection = connection(entry)
         self.visit = Visit()
         self.lock = asyncio.Lock()
         self.settings_due = 0.0
@@ -94,6 +93,14 @@ class ControllerCoordinator(DataUpdateCoordinator):
         points = ouman.poll(self.connection)
         refreshed = set(points)
         if self.connection["profile"] == "eh800":
+            # A different controller can inherit the same serial path. Keep monitoring
+            # available even when a saved opt-in cannot be applied to this connection.
+            if self.data is None and self.connection.get("allow_writes") is True:
+                try:
+                    ouman.OumanUSB(self.connection["device"]).verify_write_identity()
+                except ControlIdentityError:
+                    self.connection["allow_writes"] = False
+                    _LOGGER.warning("EH-800B V3.1.3 not confirmed. Changes disabled until reload")
             # The settings are too slow for every poll, and the first one must not hold up the
             # start of Home Assistant. Until they are read, their entities are unavailable.
             settings = {key: p for key, p in (self.data or {}).items() if key not in points}
@@ -159,6 +166,17 @@ class ControllerCoordinator(DataUpdateCoordinator):
             if cancelled:
                 raise asyncio.CancelledError from None
             raise
+        except ControlIdentityError as err:
+            # No SET was attempted. Disarm all controls for this connection even if the
+            # user later reconnects a matching controller to the same port.
+            self.connection["allow_writes"] = False
+            self.settings_due = 0.0
+            self.async_set_updated_data({
+                k: replace(p, setting=None, value=None) if p.setting else p for k, p in self.data.items()
+            })
+            if cancelled:
+                raise asyncio.CancelledError from err
+            raise HomeAssistantError("EH-800B identity not confirmed. Check the controller and reload") from err
         except IO_ERRORS as err:
             self.visit.record(key, point.value, value, False)
             self.settings_due = 0.0
@@ -168,7 +186,11 @@ class ControllerCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError("Change unconfirmed. Check the panel before retrying") from err
         else:
             self.visit.record(key, point.value, value, True)
-            self.async_set_updated_data({**self.data, key: replace(point, value=confirmed)})
+            updated = {**self.data, key: replace(point, value=confirmed)}
+            if self.connection["profile"] == "airfi60" and key == "fan_level" and "fan_request" in updated:
+                # The driver verified both requested and reported fan levels.
+                updated["fan_request"] = replace(updated["fan_request"], value=confirmed)
+            self.async_set_updated_data(updated)
             if cancelled:
                 raise asyncio.CancelledError
         finally:

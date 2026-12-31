@@ -9,7 +9,7 @@ from secrets import token_urlsafe
 import time
 
 from .drivers import airfi
-from .profiles import CONTROLLABLE, PROFILES, UDP_PORTS
+from .profiles import CONTROLLABLE, PROFILES, UDP_PORTS, writes_enabled
 
 MAX_POLL_AGE = 90
 PREVIEW_SECONDS = 45
@@ -43,8 +43,6 @@ def accepts(setting, value):
         return False
     if setting.control == "select":
         return int(value) == value and str(int(value)) in (setting.choices or {})
-    if setting.control == "switch":
-        return value in (0, 1)
     if setting.control != "number" or setting.step <= 0:
         return False
     return (Decimal(str(value)) - Decimal(str(setting.minimum))) % Decimal(str(setting.step)) == 0
@@ -100,9 +98,7 @@ class Visit:
         return "online"
 
     def enabled(self, coordinator):
-        return (coordinator.connection["profile"] in CONTROLLABLE
-                and coordinator.connection.get("allow_writes") is True
-                and coordinator.config_entry.options.get("allow_writes") is True)
+        return coordinator.connection.get("allow_writes") is True and writes_enabled(coordinator.config_entry)
 
     def restriction(self, coordinator):
         if self.writing:
