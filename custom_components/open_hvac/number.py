@@ -21,6 +21,10 @@ class HVACSetting(OpenHVACEntity, NumberEntity):
         self._attr_native_step = point.setting.step
 
     @property
+    def available(self):
+        return super().available and self.coordinator.visit.enabled(self.coordinator)
+
+    @property
     def native_value(self):
         return self.value
 

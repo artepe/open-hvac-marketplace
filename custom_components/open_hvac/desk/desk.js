@@ -210,7 +210,6 @@ const changed = (p,b) => b && b.value != null && p.value != null && b.value !== 
 function format(p,v) {
   if (v == null) return "—";
   if (typeof v === "boolean") return v ? "On" : "Off";
-  if (p.control?.control==="switch") return v===1 ? "On" : "Off";
   if (p.control?.choices && Object.hasOwn(p.control.choices, v)) return p.control.choices[v];
   return (typeof v === "number" ? num(v) : v) + (p.unit ? " "+p.unit : "");
 }
@@ -786,7 +785,7 @@ class Desk extends HTMLElement {
     if(this.sending || this.saved || d.restriction || d.state!=="online" || p.value==null || !p.control) return;
     this.editing={id:d.id,key:p.key,value:p.value,title:d.title};
     const c=p.control;
-    const choices=c.control==="switch"?{"0":"Off","1":"On"}:c.choices;
+    const choices=c.choices;
     const field=choices?`<select id="value" required>${Object.entries(choices).map(([v,n])=>
       `<option value="${esc(v)}" ${+v===p.value?"selected":""}>${esc(n)}</option>`).join("")}</select>`:
       `<input id="value" type="number" step="${esc(c.step)}" min="${esc(c.minimum)}" max="${esc(c.maximum)}" value="${esc(p.value)}" required>
@@ -808,7 +807,7 @@ class Desk extends HTMLElement {
           return;
         }
         if(!form.isConnected||!this.$("dialog").open) return;
-        const caution=d.profile==="eh800"?"Changes are saved to flash immediately. A manual valve command can move the valve. ":
+        const caution=d.profile==="eh800"?"Changes affect heating and are saved to flash immediately. Record the original value first. ":
           d.profile==="airfi60"?"The fan may move and another control may override this setting. ":"";
         const warning=this.demo?"This simulates a change in this tab only.":caution+"Check the model and current value on the controller. Send only once.";
         const details=`${info}<strong>${esc(p.name)}</strong><strong>${esc(format(p,p.value))} → ${esc(format(p,target))}</strong>

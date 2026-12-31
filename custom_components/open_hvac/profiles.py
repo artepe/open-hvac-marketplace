@@ -30,7 +30,9 @@ PROFILES = {
     "f1345": "NIBE F1345 · Service Pro (macOS)",
     "f1355": "NIBE F1355 · NibeGW",
 }
-CONTROLLABLE = (*TCP_MODELS, "eh800", "ouflex", "airfi60")
+CONTROLLABLE = ("eh800", "airfi60")
+# Permissions from previous builds covered a different set of settings.
+CONTROL_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -39,7 +41,7 @@ class Setting:
     minimum: float
     maximum: float
     step: float
-    control: str = "number"  # number, select or switch
+    control: str = "number"  # number or select
     choices: dict | None = None  # Raw value as text -> label, for a select
 
 
@@ -59,7 +61,7 @@ class Point:
 def registers(model, firmware):
     settings = list(ouman_203.settings(model, firmware))
     if model in ouman_203.VERSIONS:
-        return [p for p in ouman_203.PROFILE_MAPS[model] if not p.writable] + settings
+        return [p for p in ouman_203.PROFILE_MAPS[model] if not p.setpoint] + settings
     if model == "EH-203":
         return ouman_203.eh203_profile(firmware) + settings
     return settings
@@ -86,12 +88,19 @@ def pasted_map(text):
     return text
 
 
+def writes_enabled(entry):
+    """Only an explicit opt-in to the current controls can enable changes."""
+    return (
+        entry.data["profile"] in CONTROLLABLE
+        and entry.options.get("allow_writes") is True
+        and entry.options.get("control_version") == CONTROL_VERSION
+    )
+
+
 def connection(entry):
     """What a driver needs. The options replace the map and the selection given at setup."""
-    data = {**entry.data, "allow_writes": entry.options.get("allow_writes") is True}
+    data = {**entry.data, "allow_writes": writes_enabled(entry)}
     data.update({key: entry.options[key] for key in ("map_json", "selected_points") if key in entry.options})
-    if data["profile"] not in CONTROLLABLE:
-        data["allow_writes"] = False
     if data["profile"] in OUFLEX_MODELS:
         data["firmware"] = json.loads(data["map_json"])["identity"]["firmware"]
     return data
@@ -109,13 +118,12 @@ def endpoint(data):
         return f"udp:{data['port']}"
     if profile in TCP_PROFILES:
         host = data["host"]
-        if not host or any(c.isspace() or c in "/@" for c in host):
+        if not host.rstrip(".") or any(c.isspace() or c in "/@" for c in host):
             raise ValueError("Expected a hostname or IP address")
         if profile in TCP_MODELS:
             registers(profile, data["firmware"])
-        elif profile == "ouflex" and data["map_json"]:
-            pasted_map(data["map_json"])
-        return f"tcp:{host.lower()}:{data['port']}:{data['unit_id']}"
+        # A TCP endpoint can move. The flow checks it for duplicates separately.
+        return None
     path = realpath(data["device"])
     if not data["device"].startswith("/dev/") or not path.startswith("/dev/"):
         raise ValueError("Select an explicit local serial port")

@@ -3,6 +3,7 @@ name: Validate
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
   workflow_call:
 
@@ -24,3 +25,30 @@ jobs:
         with:
           persist-credentials: false
       - uses: home-assistant/actions/hassfest@master
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ha: "2026.11.0"
+            frontend: "20261028.4"
+          - ha: "2026.12.2"
+            frontend: "20261125.5"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install Home Assistant Core and its matching frontend
+        run: python -m pip install "homeassistant==${{ matrix.ha }}" "home-assistant-frontend==${{ matrix.frontend }}"
+      - name: Check controls, upgrade behavior and panel syntax
+        run: |
+          node --check custom_components/open_hvac/desk/desk.js
+          python -B -m unittest discover -s tests -p test_controls.py
+      - name: Exercise the Marketplace package with simulated devices
+        run: python -B tests/test_home_assistant.py

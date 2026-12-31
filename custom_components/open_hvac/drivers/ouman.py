@@ -33,7 +33,10 @@ def signed(raw: int) -> int:
     return raw - 65536 if raw >= 32768 else raw
 
 
-_LIMITS = {pid: (lo, hi, step) for pid, _, lo, hi, step, _ in PROPS}
+# Only these four L1 properties have a verified write and readback on EH-800B 3.1.3.
+# PROPS is a larger table used for monitoring. It does not grant write permission.
+WRITABLE_PROPERTIES = frozenset({56, 57, 58, 69})
+_LIMITS = {pid: (lo, hi, step) for pid, _, lo, hi, step, _ in PROPS if pid in WRITABLE_PROPERTIES}
 
 _PORT_LOCKS: dict[str, threading.RLock] = {}
 _PORT_LOCKS_GUARD = threading.Lock()
@@ -47,6 +50,10 @@ PROP_RE = re.compile(
 def _port_lock(port: str) -> threading.RLock:
     with _PORT_LOCKS_GUARD:
         return _PORT_LOCKS.setdefault(port, threading.RLock())
+
+
+class ControlIdentityError(ValueError):
+    """The connected controller has not been identified for setting changes."""
 
 
 class OumanUSB:
@@ -96,6 +103,24 @@ class OumanUSB:
                 time.sleep(0.12)
 
         return last
+
+    def verify_write_identity(self) -> None:
+        """Check the live controller header. Do not retain its serial number or site details."""
+        try:
+            text = self._command("DEVINFO", wait=0.52, retries=1)
+        except (OSError, RuntimeError) as err:
+            raise ControlIdentityError("Cannot confirm EH-800B identity") from err
+        devices = []
+        for line in text.splitlines():
+            line = line.strip()
+            if re.match(r"Actuator\s*:", line, re.I):
+                break
+            if re.match(r"Device\s*:", line, re.I):
+                devices.append(line)
+        if len(devices) != 1 or not re.fullmatch(
+            r"Device:\s*OUMAN\s+EH-800B\s+V3\.1\.3", devices[0], re.I | re.ASCII
+        ):
+            raise ControlIdentityError("Setting changes require an Ouman EH-800B V3.1.3")
 
     def measurements(self) -> list[tuple[float, str]]:
         """All 28 values. The reply has no names, so a list with a lost line is never returned."""
@@ -160,6 +185,7 @@ class OumanUSB:
         if type(expected) is not int or not lo <= expected <= hi:
             raise ValueError("A valid previous reading is required")
         with self.lock:
+            self.verify_write_identity()
             before = self.get_property(prop_id)
             if signed(before[4]) != expected:
                 raise ValueError("Setting changed since the last reading")
