@@ -49,6 +49,7 @@ jobs:
       - name: Check controls, upgrade behavior and panel syntax
         run: |
           node --check custom_components/open_hvac/desk/desk.js
+          node --test tests/test_desk.js
           python -B -m unittest discover -s tests -p test_controls.py
       - name: Exercise the Marketplace package with simulated devices
         run: python -B tests/test_home_assistant.py

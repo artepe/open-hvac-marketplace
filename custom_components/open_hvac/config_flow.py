@@ -71,10 +71,10 @@ def tcp_endpoint(data):
     return host, data["port"], data["unit_id"]
 
 
-def control_options(enabled):
+def control_options(profile, enabled):
     """Only a successful panel comparison grants the current control version."""
     if enabled is True:
-        return {"allow_writes": True, "control_version": CONTROL_VERSION}
+        return {"allow_writes": True, "control_version": CONTROL_VERSION[profile]}
     return {"allow_writes": False}
 
 
@@ -239,7 +239,7 @@ class OpenHVACFlow(config_entries.ConfigFlow, domain=DOMAIN):
         else:
             self._abort_if_unique_id_configured()
         return self.async_create_entry(title=PROFILES[self.profile], data=data,
-                                       options=control_options(answer))
+                                       options=control_options(data["profile"], answer))
 
 
 class ControlOptions(config_entries.OptionsFlowWithReload):
@@ -261,7 +261,7 @@ class ControlOptions(config_entries.OptionsFlowWithReload):
             return self.async_abort(reason="nothing_to_change")
         if isinstance(answer, dict):
             return answer
-        return self.async_create_entry(data=control_options(answer))
+        return self.async_create_entry(data=control_options(entry.data["profile"], answer))
 
 
 class OuflexOptions(config_entries.OptionsFlowWithReload):

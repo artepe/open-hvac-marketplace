@@ -1,4 +1,4 @@
-/* The same web component runs inside Home Assistant and in the offline field report. */
+/* Live Home Assistant panel. Only controller observations enter session trends. */
 (() => {
 "use strict";
 const css = `
@@ -72,13 +72,6 @@ aside { min-width:0 }
 #overview { margin:0 0 20px; max-height:45vh; overflow:auto }
 #overview button { margin-top:10px; text-align:left; justify-content:space-between; width:100%; flex-wrap:wrap }
 #overview span { overflow-wrap:anywhere; min-width:0 }
-#recording { margin:0 22px 18px; border:1px solid var(--line); border-radius:10px; overflow:hidden }
-#recording summary { cursor:pointer; padding:13px 15px; background:#f6fafb }
-#recording summary small { display:block; margin-top:4px }
-#recording summary:focus-visible { outline-offset:-3px }
-#recording .events { padding:0 15px; overflow:auto; max-height:260px }
-#recording .event { margin:0; padding-block:10px }
-#recording p { padding:10px 15px; font-size:13px; color:var(--dim); border-top:1px solid var(--line) }
 .summary b { display:block; font-size:26px; font-weight:610; line-height:1.3; letter-spacing:-.035em }
 .summary b span { font-size:16px; color:var(--dim); font-weight:450; letter-spacing:0 }
 .summary small { font-size:13px }
@@ -154,7 +147,6 @@ dialog strong { font-size:19px; display:block; margin-top:14px; overflow-wrap:an
   .summary { grid-template-columns:1fr 1fr; gap:11px 0; padding:12px 0 }
   .summary b { font-size:22px }
   .summary > :nth-child(even) { border:0 }
-  #recording { margin:0 12px 14px }
   .summary small { font-size:12px }
   button { padding:8px 10px; font-size:13px }
   .controls,.section { padding:14px }
@@ -193,17 +185,16 @@ const icon = (name, size=17) => `<svg aria-hidden="true" width="${size}" height=
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const time = ts => new Date(ts).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const num = n => Number(n.toFixed(6)).toString();
-const lines = {online:"Online", offline:"Offline", failed:"Read failed", stale:"Stale", waiting:"Waiting", saved:"Saved record"};
+const lines = {online:"Online", offline:"Offline", failed:"Read failed", stale:"Stale", waiting:"Waiting"};
 const titles = {enabled:"Controls enabled",locked:"Controls locked",monitor:"Monitor only"};
 const issue = p => p.alert || p.pending || p.value == null;
 const counts = points => points.filter(issue).length;
 function attentionSummary(device) {
-  const {points,state,profile}=device;
-  const totals=state==="saved" && profile==="fidelix";
-  const active=totals?points.find(p=>p.key==="active")?.value:points.filter(p=>p.alert).length;
-  const pending=totals?points.find(p=>p.key==="ack")?.value:points.filter(p=>p.pending).length;
+  const {points,state}=device;
+  const active=points.filter(p=>p.alert).length;
+  const pending=points.filter(p=>p.pending).length;
   const missing=points.filter(p=>p.value==null).length;
-  return [!["online","saved"].includes(state)&&lines[state],active&&`${active} active`,
+  return [state!=="online"&&lines[state],active&&`${active} active`,
     pending&&`${pending} awaiting acknowledgement`,missing&&`${missing} unavailable`].filter(Boolean).join(" · ");
 }
 const changed = (p,b) => b && b.value != null && p.value != null && b.value !== p.value;
@@ -220,40 +211,44 @@ function delta(p,b) {
   return (diff>0?"+":"") + num(diff);
 }
 function plot(samples) {
-  const values = samples.map(s=>s.v).filter(Number.isFinite);
-  if (!values.length) return "";
+  const values = samples.map(s=>s.v);
   const min = Math.min(...values), max = Math.max(...values);
   const x = t => Math.round((t-samples[0].t)*348/Math.max(1,samples.at(-1).t-samples[0].t))+2;
   const y = v => max===min ? 29 : 53-(v-min)/(max-min)*48;
   let points = "", move = true;
-  for (const {v,t} of samples) {
-    if (Number.isFinite(v)) points += `${move?"M":"L"}${x(t)},${y(v).toFixed(2)} `;
-    move = !Number.isFinite(v);
+  const dots = [];
+  for (const [i, sample] of samples.entries()) {
+    const {v,t,gapAfter} = sample;
+    const px=x(t), py=y(v).toFixed(2);
+    points += `${move?"M":"L"}${px},${py} `;
+    // A disconnected point should still be visible on its own.
+    if (i===samples.length-1 || (move && gapAfter)) {
+      dots.push(`<circle cx="${px}" cy="${py}" r="3" fill="#08786a"/>`);
+    }
+    move = gapAfter;
   }
-  const last = samples.at(-1);
   return `<div class="trace">
     <svg viewBox="0 0 352 58" preserveAspectRatio="none" aria-hidden="true">
       <path d="M0 5H352 M0 29H352 M0 53H352" stroke="#c7e1d9" stroke-dasharray="3 4"/>
       <path d="${points}" fill="none" stroke="#088577" stroke-width="2.4" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
-      ${Number.isFinite(last.v)?`<circle cx="${x(last.t)}" cy="${y(last.v)}" r="3" fill="#08786a"/>`:""}
+      ${dots.join("")}
     </svg>
-    <div class="caption"><span>Low ${num(min)}</span><span>${values.length} samples</span><span>High ${num(max)}</span></div>
+    <div class="caption"><span>Low ${num(min)}</span><span>${values.length} ${values.length===1?"reading":"readings"}</span><span>High ${num(max)}</span></div>
   </div>`;
 }
 
-function recordingPanel(recording) {
-  const {scans,initial,final,distinct,intermediate,appeared,cleared,events}=recording;
-  const total=initial+appeared+cleared;
-  const labels={initial:"Active at start",appeared:"Appeared",cleared:"Cleared"};
-  const rows=events.map(event=>`<div class="event">
-    <small>Scan ${event.scan} · +${num(event.t/1000)} s</small>
-    <b>${esc(event.label)}</b>
-    <span class="badge right ${event.state==="cleared"?"":"warn"}">${labels[event.state]}</span>
-  </div>`).join("");
-  return `<summary><b>Alarm history</b> · ${scans} ${scans===1?"scan":"scans"}
-      <small>${distinct} distinct · ${final} active at end${intermediate?` · ${intermediate} only between first and last scan`:""}</small></summary>
-    ${rows?`<div class="events" tabindex="0" role="region" aria-label="Recorded alarm events">${rows}</div>`:""}
-    <p>${total>events.length?`Showing the latest ${events.length} of ${total} events. `:""}${!total?"No alarm bits were observed. ":""}Times show when each scan finished relative to the first scan. An alarm may have started or cleared earlier.</p>`;
+// Only loaded, live observations can appear as measurements. Retain the row for
+// a missing reading so that its absence is visible even on an otherwise healthy unit.
+function liveDevices(devices) {
+  return devices.filter(d=>Object.hasOwn(lines,d.state) && !d.simulated && !d.recording).map(d=>({
+    ...d,
+    points:d.points.map(p=>{
+      const observed=Number.isSafeInteger(p.observed_ms) && p.observed_ms>0;
+      const valid=Number.isFinite(p.value) || typeof p.value==="boolean" || typeof p.value==="string";
+      if(d.state==="online" && !p.simulated && observed && valid) return p;
+      return {...p,value:null,alert:false,pending:false};
+    }),
+  }));
 }
 
 // Only the latest attempt on a setting can be compared with its current value.
@@ -269,9 +264,8 @@ function changedAgain(device) {
 
 // Build the text and print versions from one snapshot. Include catalog models and
 // counts only. Controller titles, addresses, register keys and values stay out.
-function reportFor(devices, baseline, mode) {
-  const title = mode==="saved" && devices.every(d=>d.simulated) ? "SIMULATED RECORDS" :
-    {live:"HOME ASSISTANT",demo:"OFFLINE DEMO",saved:"SAVED DATA"}[mode];
+function reportFor(devices, baseline) {
+  const title = "HOME ASSISTANT";
   const cards = devices.map((d,i)=>{
     const base=baseline.get(d.id);
     const compared=d.points.filter(p=>p.value!=null && base?.get(p.key)?.value!=null);
@@ -292,43 +286,18 @@ function reportFor(devices, baseline, mode) {
       ["Comparison",compared.length ? `${different} changed of ${compared.length} comparable` :
         base?.size ? "No comparable readings" : "No baseline"],
     ];
-    if(mode==="saved" && d.profile==="fidelix") {
-      // These points are list totals. A single flagged point may represent many alarms.
-      const labels=new Map([
-        ["alarms","Alarm rows"],["active","Active alarms"],["ack","Pending acknowledgements"],
-        ["normal","Normal, awaiting acknowledgement"],["both","Active and acknowledged"],
-        ["points","Compared measurements"],["values","Values changed"],["modes","Control modes changed"],
-      ]);
-      rows.length=0;
-      for(const p of d.points) {
-        if(labels.has(p.key) && Number.isSafeInteger(p.value) && p.value>=0) {
-          rows.push([labels.get(p.key),String(p.value)]);
-        }
-      }
-    }
     if(base?.size) rows.push(["Availability",`${lost} lost · ${recovered} recovered`]);
-    if(mode==="saved" && d.recording) {
-      const {scans,distinct,initial,final,intermediate,appeared,cleared}=d.recording;
-      rows.push(["Alarm history",`${distinct} distinct across ${scans} ${scans===1?"scan":"scans"}`],
-        ["Alarm endpoints",`${initial} active at start · ${final} active at end`]);
-      if(scans>1) rows.push(["Transitions",`${appeared} appearances · ${cleared} clearances`],
-        ["Transient alarms",`${intermediate} seen only between first and last scan`]);
-    }
     if(compared.some(p=>typeof base.get(p.key).alert==="boolean")) {
-      const label=d.recording?"Indicator changes (first vs last)":"Indicator changes";
-      rows.push([label,`${appeared} newly active · ${cleared} cleared`]);
+      rows.push(["Indicator changes",`${appeared} newly active · ${cleared} cleared`]);
     }
-    if(mode!=="saved") {
-      rows.push(["Recent changes",`${d.history.length-unconfirmed} confirmed · ${unconfirmed} unconfirmed`]);
-      if(d.history.some(e=>e.confirmed)) {
-        rows.push(["Next reading",`${count("matched")} matched · ${count("different")} differed · ${count("waiting")} waiting · ${count("superseded")} superseded`]);
-        if(drift) rows.push(["Now different",`${drift} changed after a matching reading`]);
-      }
+    rows.push(["Recent changes",`${d.history.length-unconfirmed} confirmed · ${unconfirmed} unconfirmed`]);
+    if(d.history.some(e=>e.confirmed)) {
+      rows.push(["Next reading",`${count("matched")} matched · ${count("different")} differed · ${count("waiting")} waiting · ${count("superseded")} superseded`]);
+      if(drift) rows.push(["Now different",`${drift} changed after a matching reading`]);
     }
     const checks=[];
     if(!available.length || available.length<d.points.length) checks.push("Check missing readings and connection status.");
     if(flags || pending) checks.push("Review indicators at the controller.");
-    if(d.recording?.intermediate) checks.push("Review the alarm history for events missing from the endpoint comparison.");
     if(unconfirmed || count("different") || drift) checks.push("Inspect settings at the panel before further changes.");
     if(count("waiting") || d.writing) checks.push("Wait for the next controller reading.");
     return {heading:`${i+1}. ${d.model} — ${lines[d.state]}`,rows,checks};
@@ -402,21 +371,18 @@ class Desk extends HTMLElement {
   }
   start() {
     if (this.timer) return;
-    this.mode = this.getAttribute("mode") || "live";
-    this.demo = this.mode === "demo";
-    this.saved = this.mode === "saved";
     this.shadowRoot.innerHTML = `<style>${css}</style>
     <header><div class="wrap">
-      ${this.mode==="live"?`<button class="menu" id="menu" aria-label="Toggle sidebar">${icon("menu",21)}</button>`:""}
+      <button class="menu" id="menu" aria-label="Toggle sidebar">${icon("menu",21)}</button>
       <div class="brand">${icon("brand",29)} Open-HVAC <span>Service Desk</span></div>
       <span class="badge dot right" id="status" role="status">Connecting</span>
     </div></header>
     <main class="wrap">
-      <div class="head"><div><h1>${this.saved?"Recorded data":"Service visit"}</h1><p id="subtitle" class="muted"></p></div>
+      <div class="head"><div><h1>Service visit</h1><p id="subtitle" class="muted"></p></div>
         <div class="actions">
-          <button id="refresh" aria-label="Update view" title="Update view" ${this.saved?"hidden":""}>${icon("refresh")}</button>
-          <button id="baseline" ${this.saved?"hidden":""}>${icon("baseline")} Set baseline</button>
-          <button class="primary" id="report">${icon("report")} Service report</button>
+          <button id="refresh" aria-label="Update view" title="Update view">${icon("refresh")}</button>
+          <button id="baseline" disabled>${icon("baseline")} Set baseline</button>
+          <button class="primary" id="report" disabled>${icon("report")} Service report</button>
         </div>
       </div>
       <div id="notice" role="status" class="note" hidden></div>
@@ -424,16 +390,15 @@ class Desk extends HTMLElement {
       <section class="section box" id="overview" aria-labelledby="overviewTitle" hidden></section>
       <div class="board">
         <aside><nav class="box" id="devices" aria-label="Controllers"></nav>
-          <div class="sideinfo"><span class="label">${this.saved?"Archive":"Session notes"}</span><p id="notes"></p></div>
+          <div class="sideinfo"><span class="label">Session notes</span><p id="notes"></p></div>
         </aside>
         <div style="min-width:0">
-          <div class="box" id="choose" role="status" hidden>The previous connection ended. Select a controller to continue.</div>
-          <section class="box" id="device">
+          <div class="box" id="choose" role="status" >Waiting for Home Assistant…</div>
+          <section class="box" id="device" hidden>
             <div class="section" id="identity"></div>
-            <details id="recording" hidden></details>
             <div id="plot"></div>
             <div class="controls">
-              <div class="tabs">${[["all","All"],["attention","Attention"],["control","Controls"],["changed","Changed"]].filter(([key])=>!(this.saved&&key==="control")).map(([key,title])=>`<button data-tab="${key}">${title}</button>`).join("")}</div>
+              <div class="tabs">${[["all","All"],["attention","Attention"],["control","Controls"],["changed","Changed"]].map(([key,title])=>`<button data-tab="${key}">${title}</button>`).join("")}</div>
               <input id="query" type="search" placeholder="Search points" aria-label="Search points">
             </div>
             <div class="table" id="table"></div>
@@ -441,7 +406,7 @@ class Desk extends HTMLElement {
           <section class="box section" id="log" hidden></section>
         </div>
       </div>
-      <footer>${this.demo?"Synthetic data. All changes stay in this tab.":this.saved?"Offline · No device connection.":"Live view · Reads Home Assistant’s cache every five seconds."}
+      <footer>The view checks Home Assistant every five seconds. Trends include each controller reading once.
         Reports contain model names and counts only. Check the controller panel before relying on any reading.</footer>
     </main>
     <dialog id="dialog" aria-labelledby="modalHeading"></dialog>
@@ -497,7 +462,7 @@ class Desk extends HTMLElement {
         this.$("table").querySelector(".signal[aria-pressed=true]")?.focus({preventScroll:true});
       } else this.edit(this.current,p);
     };
-    this.timer=setInterval(()=>{ if(!this.saved && !document.hidden) this.update(); },5000);
+    this.timer=setInterval(()=>{ if(!document.hidden) this.update(); },5000);
     this.update();
   }
   notice(text,bad=false) {
@@ -519,7 +484,7 @@ class Desk extends HTMLElement {
       if(seq!==this.epoch) return;
       if(this.lost) this.notice("Connection restored. Review the current values.");
       this.lost=false;
-      this.devices=result;
+      this.devices=liveDevices(result);
       this.checkEditor();
       this.collect();
       this.draw();
@@ -538,7 +503,6 @@ class Desk extends HTMLElement {
     }
   }
   collect() {
-    const now=Date.now();
     const available=new Set(this.devices.map(d=>d.id));
     for(const id of this.traces.keys()) if(!available.has(id)) this.traces.delete(id);
     for(const id of this.base.keys()) if(!available.has(id)) this.base.delete(id);
@@ -547,21 +511,21 @@ class Desk extends HTMLElement {
       if (!this.traces.has(d.id)) this.traces.set(d.id,new Map());
       const traces=this.traces.get(d.id);
       for(const p of d.points) {
-        if (typeof p.value!=="number" && !traces.has(p.key)) continue;
-        if(!traces.has(p.key)) traces.set(p.key,[]);
-        const samples=traces.get(p.key);
-        if (!samples.length && p.samples) samples.push(...p.samples);
-        if (!this.saved) {
-          if (samples.length && now-samples.at(-1).t>15000) samples.push({v:null,t:now-1});
-          samples.push({v:p.value,t:now});
+        const samples=traces.get(p.key) || [];
+        const last=samples.at(-1);
+        // A missing value breaks the line without adding a sample.
+        if(!Number.isFinite(p.value)) {
+          if(last) last.gapAfter=true;
+          continue;
         }
-        if(samples.length>180) samples.splice(0,samples.length-180);
-      }
-      if(this.saved || (this.demo && !this.baselineAt)) {
-        this.base.set(d.id,new Map(d.points.filter(p=>"before" in p).map(p=>[p.key,{value:p.before,alert:p.beforeAlert}])));
+        const t=p.observed_ms;
+        if(last && t<=last.t) continue;
+        if(last && p.interval_s>0 && t-last.t>2*p.interval_s*1000) last.gapAfter=true;
+        samples.push({v:p.value,t});
+        if(samples.length>180) samples.shift();
+        traces.set(p.key,samples);
       }
     }
-    if(this.demo && !this.baselineAt) this.baselineAt=now-300000;
   }
   capture() {
     this.base=new Map(this.devices.filter(d=>d.state==="online").map(d=>[
@@ -597,7 +561,7 @@ class Desk extends HTMLElement {
         if(base?.value!=null && point.value!=null) comparable++;
         if(changed(point,base)) changes++;
       }
-      const disconnected=!["online","saved"].includes(device.state);
+      const disconnected=device.state!=="online";
       attention+=flagged;
       differences+=changes;
       if(this.overview==="attention" && (flagged || disconnected)) {
@@ -607,7 +571,7 @@ class Desk extends HTMLElement {
     }
     const online=ds.filter(d=>d.state==="online").length;
     const metrics=[
-      [this.saved?"Saved sources":"Online controllers",this.saved?ds.length:online,this.saved?null:ds.length],
+      ["Online controllers",online,ds.length],
       ["Available readings",available,total],
       ["Points needing attention",attention,null,"attention"],
       ["Changed readings",comparable?differences:"—",null,"changed"],
@@ -651,18 +615,23 @@ class Desk extends HTMLElement {
     const focus=this.shadowRoot.activeElement;
     const ds=this.devices, online=ds.some(d=>d.state==="online");
     this.drawSummary(focus);
-    const sample=this.saved && ds.length && ds.every(d=>d.simulated);
-    this.$("status").textContent=this.lost?"Disconnected":this.demo?"Offline demo":sample?"Simulated archive":this.saved?"Offline archive":"Home Assistant";
-    this.$("subtitle").textContent=this.saved?"Review saved readings and list totals.":(this.demo?"Simulated equipment":"Updated "+time(Date.now()))+(this.baselineAt?"  ·  Baseline "+time(this.baselineAt):"  ·  No baseline yet");
+    this.$("status").textContent=this.lost?"Disconnected":"Home Assistant";
+    this.$("subtitle").textContent=(this.lost?"Waiting for connection":"View refreshed "+time(Date.now()))+
+      (this.baselineAt?"  ·  Baseline "+time(this.baselineAt):"  ·  No baseline yet");
     this.$("report").disabled=!ds.length;
     this.$("baseline").disabled=!online;
     this.$("baseline").innerHTML=icon("baseline")+(this.baselineAt?"New baseline":"Set baseline");
-    this.$("notes").textContent=this.saved?"Only saved observations are shown. No controls are available.":"Choose a reading to plot it. The baseline and chart stay in this tab. Attention includes fault indicators, pending acknowledgements and unavailable readings.";
+    this.$("notes").textContent="Choose a reading to plot it. The baseline and chart stay in this tab. Attention includes fault indicators, pending acknowledgements and unavailable readings.";
     this.current=this.selected ? ds.find(d=>d.id===this.selected) : ds[0];
     const d=this.current;
     this.$("device").hidden=!d;
     this.$("log").hidden=true;
-    this.$("choose").hidden=!ds.length||Boolean(d);
+    this.$("choose").hidden=Boolean(d);
+    if(!d) {
+      this.$("choose").textContent=this.lost?"Readings unavailable. Waiting for Home Assistant…":
+        ds.length?"The previous connection ended. Select a controller to continue.":"No controllers configured.";
+      for(const key of ["table","plot","identity","log"]) this.$(key).replaceChildren();
+    }
     if(!ds.length) {
       this.$("devices").innerHTML=`<div class="empty">${this.lost?"Waiting for connection…":"Add a controller under Settings → Devices & services → Open HVAC."}</div>`;
       return;
@@ -676,10 +645,6 @@ class Desk extends HTMLElement {
         ${counts(dev.points)?`<span class="issue warn">${counts(dev.points)}</span>`:""}</button>`;
     }).join("");
     if(!d) return;
-    const recording=this.$("recording");
-    recording.hidden=!d.recording;
-    if(d.recording) recording.innerHTML=recordingPanel(d.recording);
-    else recording.open=false;
     const [model,transport]=d.model.split(" · ");
     const subtitle=[transport,titles[d.access],d.age!=null?`Last poll ${d.age}s ago`:""].filter(Boolean);
     const hints={
@@ -723,12 +688,12 @@ class Desk extends HTMLElement {
       this.signal=p.key;
       const samples=p.value!=null?this.traces.get(d.id)?.get(p.key):null;
       this.$("plot").innerHTML=`<div><div class="name">${esc(p.name)}</div>
-        <strong>${esc(format(p,p.value))}</strong><div class="hint">${this.saved?"Saved reading":p.value==null?"Unavailable":this.demo?"Simulated trend":"Session trend"}</div></div>
+        <strong>${esc(format(p,p.value))}</strong><div class="hint">${p.value==null?"Unavailable":"Observed "+time(p.observed_ms)}</div></div>
         ${samples?.length ? plot(samples):""}`;
     }
     this.shadowRoot.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.tab===this.tab));
     const query=this.$("query").value.trim().toLowerCase();
-    const editable=!this.saved && d.access==="enabled" && d.points.some(r=>r.control);
+    const editable=d.access==="enabled" && d.points.some(r=>r.control);
     const rows=d.points.map((r,i)=>{
       const b=this.before(d,r);
       if((this.tab==="attention"&&!issue(r))||(this.tab==="changed"&&!changed(r,b))||
@@ -745,11 +710,11 @@ class Desk extends HTMLElement {
       if(this.tab==="attention") empty=d.points.length?"No flagged points in this sample. Verify alarms on the controller.":"No sample available.";
       if(this.tab==="changed") {
         const comparable=d.points.some(p=>p.value!=null&&this.before(d,p)?.value!=null);
-        empty=comparable?"No differences among comparable readings.":this.saved||this.base.has(d.id)?"No comparable readings.":"Set a baseline for this connection first.";
+        empty=comparable?"No differences among comparable readings.":this.base.has(d.id)?"No comparable readings.":"Set a baseline for this connection first.";
       }
       if(this.tab==="control") empty=d.access==="locked"?"Verify a setting against the controller panel in Open HVAC → Configure to enable controls.":"No controls available on this connection.";
     }
-    this.$("table").innerHTML=rows?`<table class="${editable?"editable":""}"><thead><tr><th>Point</th><th>Before</th><th>${this.saved?"After":"Current"}</th><th>Change</th>${editable?"<th>Action</th>":""}</tr></thead><tbody>${rows}</tbody></table>`:`<div class="empty">${empty}</div>`;
+    this.$("table").innerHTML=rows?`<table class="${editable?"editable":""}"><thead><tr><th>Point</th><th>Before</th><th>Current</th><th>Change</th>${editable?"<th>Action</th>":""}</tr></thead><tbody>${rows}</tbody></table>`:`<div class="empty">${empty}</div>`;
   }
   dialog(title,content,action,submit) {
     clearInterval(this.countdown);
@@ -782,7 +747,7 @@ class Desk extends HTMLElement {
     this.notice("The connection, permissions or reading changed. Review the current controller before editing.",true);
   }
   edit(d,p) {
-    if(this.sending || this.saved || d.restriction || d.state!=="online" || p.value==null || !p.control) return;
+    if(this.sending || d.restriction || d.state!=="online" || p.value==null || !p.control) return;
     this.editing={id:d.id,key:p.key,value:p.value,title:d.title};
     const c=p.control;
     const choices=c.choices;
@@ -790,7 +755,7 @@ class Desk extends HTMLElement {
       `<option value="${esc(v)}" ${+v===p.value?"selected":""}>${esc(n)}</option>`).join("")}</select>`:
       `<input id="value" type="number" step="${esc(c.step)}" min="${esc(c.minimum)}" max="${esc(c.maximum)}" value="${esc(p.value)}" required>
       <small>${esc(c.minimum)} to ${esc(c.maximum)} ${esc(p.unit)} · Step ${esc(c.step)}</small>`;
-    const info=`<p class="muted">${esc(d.title)} · ${this.demo?"Offline demo":"Live controller"}</p>`;
+    const info=`<p class="muted">${esc(d.title)} · Live controller</p>`;
     this.dialog(p.name,info+`<p>Current reading <b>${esc(format(p,p.value))}</b></p><label for="value">New setting</label>${field}`,
       "Review change",async form=>{
         const target=Number(this.$("value").value);
@@ -809,10 +774,10 @@ class Desk extends HTMLElement {
         if(!form.isConnected||!this.$("dialog").open) return;
         const caution=d.profile==="eh800"?"Changes affect heating and are saved to flash immediately. Record the original value first. ":
           d.profile==="airfi60"?"The fan may move and another control may override this setting. ":"";
-        const warning=this.demo?"This simulates a change in this tab only.":caution+"Check the model and current value on the controller. Send only once.";
+        const warning=caution+"Check the model and current value on the controller. Send only once.";
         const details=`${info}<strong>${esc(p.name)}</strong><strong>${esc(format(p,p.value))} → ${esc(format(p,target))}</strong>
           <div class="note warn">${esc(warning)}</div><p>Preview expires in <span id="seconds">${esc(preview.seconds)}</span> seconds.</p>`;
-        this.dialog("Confirm change",details,this.demo?"Simulate change":"Send once",async ()=>{
+        this.dialog("Confirm change",details,"Send once",async ()=>{
           this.$("dialog").close();
           this.sending=true;
           this.rows();
@@ -820,7 +785,7 @@ class Desk extends HTMLElement {
           try {
             const answer=await this.api.callWS({type:"open_hvac/confirm",device:d.id,token:preview.token});
             if(answer.confirmed!==true) throw new Error();
-            if(!this.lost) this.notice(this.demo?"Simulated change confirmed. Open Changed to compare readings.":"Readback matched. See Recent changes for the next controller reading.");
+            if(!this.lost) this.notice("Readback matched. See Recent changes for the next controller reading.");
           } catch(error) {
             this.notice(error?.code==="expired"?"Preview expired or changed. Review the current reading.":"Change unconfirmed. Inspect the controller before any further changes.",true);
           } finally {
@@ -844,7 +809,7 @@ class Desk extends HTMLElement {
   }
   reviewReport() {
     if(!this.devices.length || this.lost) return;
-    const report=reportFor(this.devices,this.base,this.mode);
+    const report=reportFor(this.devices,this.base);
     const dialog=this.$("review"), frame=this.$("paper");
     this.$("print").disabled=true;
     frame.onload=()=>{ this.$("print").disabled=false; };
@@ -856,7 +821,7 @@ class Desk extends HTMLElement {
     const url=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
     const a=document.createElement("a");
     a.href=url;
-    a.download="Open-HVAC-"+this.mode+"-report.txt";
+    a.download="Open-HVAC-live-report.txt";
     a.click();
     setTimeout(()=>URL.revokeObjectURL(url),2000);
   }

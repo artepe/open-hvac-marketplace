@@ -77,13 +77,14 @@ class Receiver(asyncio.DatagramProtocol):
         # Keep the source ordering even after expiry. Only the local timer uses
         # monotonic time, with transit delay deducted from the remaining lifetime.
         measured = time.monotonic() - age
+        observed_ms = int(sent * 1000) if sent is not None else time.time_ns() // 1_000_000
         changed = False
         for point in points:
             if sent is not None:
                 if point.key in self.last_sent and sent <= self.last_sent[point.key]:
                     continue
                 self.last_sent[point.key] = sent
-            self.points[point.key] = point
+            self.points[point.key] = replace(point, observed_ms=observed_ms)
             self.seen[point.key] = measured
             changed = True
         if changed:
@@ -93,7 +94,7 @@ class Receiver(asyncio.DatagramProtocol):
         now = time.monotonic()
         stale = [k for k, seen in self.seen.items() if force or now - seen >= STALE_SECONDS]
         for key in stale:
-            self.points[key] = replace(self.points[key], value=None)
+            self.points[key] = replace(self.points[key], value=None, observed_ms=None)
             del self.seen[key]
         if stale:
             self.update(self.points.copy())

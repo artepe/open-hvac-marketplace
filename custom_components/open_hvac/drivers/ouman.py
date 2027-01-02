@@ -16,11 +16,12 @@ PROPS = [
     (56, "L1 P band", 2, 600, 1, 1),
     (57, "L1 I time", 5, 300, 1, 1),
     (58, "L1 D time", 0, 100, 1, 1),
-    (67, "L1 Curve -20C", 0, 1000, 10, 10),
-    (69, "L1 Curve -10C", 0, 1000, 10, 10),
-    (71, "L1 Curve 0C", 0, 1000, 10, 10),
-    (73, "L1 Curve +10C", 0, 1000, 10, 10),
-    (75, "L1 Curve +20C", 0, 1000, 10, 10),
+    # Outdoor coordinates are configurable. Never assume the factory breakpoints.
+    (67, "L1 Curve A supply", 0, 1000, 10, 10),
+    (69, "L1 Curve B supply", 0, 1000, 10, 10),
+    (71, "L1 Curve C supply", 0, 1000, 10, 10),
+    (73, "L1 Curve D supply", 0, 1000, 10, 10),
+    (75, "L1 Curve E supply", 0, 1000, 10, 10),
     (91, "L1 Summer shutoff", 5, 95, 1, 1),
     (92, "L1 Manual valve position", 0, 100, 1, 1),
     (126, "L1 Max supply change rate", 1, 50, 1, 1),
@@ -33,9 +34,10 @@ def signed(raw: int) -> int:
     return raw - 65536 if raw >= 32768 else raw
 
 
-# Only these four L1 properties have a verified write and readback on EH-800B 3.1.3.
-# PROPS is a larger table used for monitoring. It does not grant write permission.
-WRITABLE_PROPERTIES = frozenset({56, 57, 58, 69})
+# Explicit EH-800B 3.1.3 allowlist. Manual valve 92 caused delayed movement
+# on the test controller. New monitoring points must never inherit write access.
+CURVE = (67, 69, 71, 73, 75)
+WRITABLE_PROPERTIES = frozenset({54, 55, 56, 57, 58, *CURVE, 91, 126, 127, 134})
 _LIMITS = {pid: (lo, hi, step) for pid, _, lo, hi, step, _ in PROPS if pid in WRITABLE_PROPERTIES}
 
 _PORT_LOCKS: dict[str, threading.RLock] = {}
@@ -54,6 +56,17 @@ def _port_lock(port: str) -> threading.RLock:
 
 class ControlIdentityError(ValueError):
     """The connected controller has not been identified for setting changes."""
+
+
+def checked_value(reply, number):
+    """Validate a signed reading against the limits in its own response."""
+    pid, name, low, high, raw = reply
+    if pid != number or not name or any(not -32768 <= n <= 65535 for n in (low, high, raw)):
+        raise ValueError("Invalid property response")
+    value = signed(raw)
+    if not signed(low) <= value <= signed(high):
+        raise ValueError("Invalid property reading")
+    return value
 
 
 class OumanUSB:
@@ -175,6 +188,29 @@ class OumanUSB:
     def get_property(self, prop_id: int) -> tuple[int, str, int, int, int]:
         return self._property_command(f"GET PROPERTY {prop_id}", prop_id)
 
+    def _check_heating(self, prop_id: int, value: int) -> None:
+        """Check dependent settings from this session, never the five-minute cache."""
+        def current(pid):
+            return value if pid == prop_id else checked_value(self.get_property(pid), pid)
+
+        if prop_id not in (*CURVE, 54, 55, 127):
+            return
+        low, high = current(54), current(55)
+        if not 50 <= low < high <= 950:
+            raise ValueError("Check the L1 supply minimum and maximum")
+        if prop_id == 127 and not low <= value <= high:
+            raise ValueError("Fixed supply target outside L1 limits")
+        if prop_id not in CURVE:
+            return
+        if current(60) != 1:
+            raise ValueError("Select the five-point curve on the controller first")
+        outdoor = [current(pid + 1) for pid in CURVE]
+        supply = [current(pid) for pid in CURVE]
+        if not (-500 <= outdoor[0] and outdoor[-1] <= 500 and outdoor == sorted(set(outdoor))):
+            raise ValueError("Check the outdoor coordinates on the controller")
+        if supply != sorted(supply, reverse=True) or not all(low <= y <= high for y in supply):
+            raise ValueError("Keep the curve non-increasing and within L1 supply limits")
+
     def property(self, prop_id: int, value: int, expected: int) -> tuple[int, str, int, int, int]:
         """Change one documented property using signed, unscaled integers."""
         if type(prop_id) is not int or prop_id not in _LIMITS:
@@ -182,12 +218,15 @@ class OumanUSB:
         lo, hi, step = _LIMITS[prop_id]
         if type(value) is not int or not lo <= value <= hi or (value - lo) % step:
             raise ValueError("Unsupported property value or precision")
-        if type(expected) is not int or not lo <= expected <= hi:
+        if type(expected) is not int or not lo <= expected <= hi or (expected - lo) % step:
             raise ValueError("A valid previous reading is required")
         with self.lock:
             self.verify_write_identity()
+            if value != expected:
+                self._check_heating(prop_id, value)
+            # Read the selected point last, after any dependent property reads.
             before = self.get_property(prop_id)
-            if signed(before[4]) != expected:
+            if checked_value(before, prop_id) != expected:
                 raise ValueError("Setting changed since the last reading")
             if not signed(before[2]) <= value <= signed(before[3]):
                 raise ValueError("Value outside controller limits")
@@ -200,6 +239,7 @@ class OumanUSB:
                 after = self.get_property(prop_id)
             except (OSError, RuntimeError) as err:
                 raise RuntimeError("Change unconfirmed. Check the controller") from err
-            if signed(ack[4]) != value or signed(after[4]) != value:
-                raise RuntimeError("Change unconfirmed. Check the controller")
+            for reply in (ack, after):
+                if reply[:4] != before[:4] or signed(reply[4]) != value or not -32768 <= reply[4] <= 65535:
+                    raise RuntimeError("Change unconfirmed. Check the controller")
             return after

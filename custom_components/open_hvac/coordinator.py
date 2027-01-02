@@ -16,11 +16,10 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from . import ouman
 from .drivers.ouman import ControlIdentityError
 from .nibe import Receiver
-from .service import Visit, valid_number
+from .service import POLL_INTERVAL, SETTINGS_INTERVAL, Visit, valid_number
 from .profiles import UDP_PORTS, connection
 
 _LOGGER = logging.getLogger(__name__)
-SETTINGS_INTERVAL = 300  # Seconds between readings of all EH-800 settings, which take about 15 s.
 IO_ERRORS = (OSError, ValueError, RuntimeError, ouman.modbus.ModbusError,
              ouman.c203_rtu.DeviceException)
 
@@ -58,7 +57,7 @@ class ControllerCoordinator(DataUpdateCoordinator):
         self.lock = asyncio.Lock()
         self.settings_due = 0.0
         super().__init__(hass, _LOGGER, name=entry.title, config_entry=entry,
-                         update_interval=None if self.push else timedelta(seconds=30),
+                         update_interval=None if self.push else timedelta(seconds=POLL_INTERVAL),
                          always_update=False)
 
     async def async_start(self):
@@ -132,6 +131,7 @@ class ControllerCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed(str(err)) from err
             except IO_ERRORS as err:
                 self.visit.pending = None
+                self.settings_due = 0.0
                 raise UpdateFailed("Controller read failed") from err
 
     async def async_write(self, key, value):
@@ -187,9 +187,12 @@ class ControllerCoordinator(DataUpdateCoordinator):
         else:
             self.visit.record(key, point.value, value, True)
             updated = {**self.data, key: replace(point, value=confirmed)}
+            verified = {key}
             if self.connection["profile"] == "airfi60" and key == "fan_level" and "fan_request" in updated:
                 # The driver verified both requested and reported fan levels.
                 updated["fan_request"] = replace(updated["fan_request"], value=confirmed)
+                verified.add("fan_request")
+            self.visit.mark_read(verified)
             self.async_set_updated_data(updated)
             if cancelled:
                 raise asyncio.CancelledError

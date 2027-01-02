@@ -9,9 +9,12 @@ from secrets import token_urlsafe
 import time
 
 from .drivers import airfi
+from .nibe import STALE_SECONDS
 from .profiles import CONTROLLABLE, PROFILES, UDP_PORTS, writes_enabled
 
 MAX_POLL_AGE = 90
+POLL_INTERVAL = 30
+SETTINGS_INTERVAL = 300
 PREVIEW_SECONDS = 45
 AIRFI_ALERTS = frozenset({
     "emergency", "frost_alarm", "fault", "fire", "damper_fault", "error_mask",
@@ -65,13 +68,20 @@ class Visit:
     def __init__(self):
         self.id = token_urlsafe(16)
         self.last_poll = None
+        self.observed_ms = {}
         self.pending = None
         self.writing = False
         self.history = deque(maxlen=50)
 
+    def mark_read(self, keys):
+        """Track real reads independently of panel and coordinator refreshes."""
+        stamp = time.time_ns() // 1_000_000
+        self.observed_ms.update(dict.fromkeys(keys, stamp))
+
     def observe(self, points, refreshed):
         """Only independent controller reads can settle a follow-up check."""
         now = time.monotonic()
+        self.mark_read(refreshed)
         if self.pending:
             p = points.get(self.pending.key)
             if (self.last_poll is None or now - self.last_poll > MAX_POLL_AGE
@@ -119,10 +129,16 @@ class Visit:
         points = []
         for p in (coordinator.data or {}).values():
             # Never present cached values from a failed poll as current.
-            value = p.value if state == "online" else None
+            if profile in UDP_PORTS:
+                stamp, interval = p.observed_ms, STALE_SECONDS
+            else:
+                stamp = self.observed_ms.get(p.key)
+                interval = SETTINGS_INTERVAL if profile == "eh800" and p.key.startswith("setting_") else POLL_INTERVAL
+            value = p.value if state == "online" and stamp is not None else None
             control = asdict(p.setting) if p.setting and enabled else None
             points.append(dict(
                 key=p.key, name=p.name, unit=p.unit, value=value,
+                observed_ms=stamp if value is not None else None, interval_s=interval,
                 alert=value is not None and is_alert(profile, p),
                 pending=value is not None and (p.attributes or {}).get("unacknowledged") is True,
                 control=control,
