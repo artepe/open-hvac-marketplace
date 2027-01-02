@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 from .drivers import airfi, c203_rtu, c203_usb, modbus, pointmap, s203_usb
-from .drivers.ouman import PROPS as EH800_SETTINGS, WRITABLE_PROPERTIES, OumanUSB, signed
+from .drivers.ouman import PROPS as EH800_SETTINGS, WRITABLE_PROPERTIES, OumanUSB, checked_value, signed
 from .drivers.eh800_names import NAMES as EH800_NAMES
 from .drivers.ouman_native import eh203
 from .drivers.ouman_native.profile import EH201V
@@ -127,6 +127,9 @@ def eh800(data):
         binary = unit.lower() == "dig"
         if binary:
             value = bool(value) if value in (0, 1) else None
+        elif (unit == "%" and not 0 <= value <= 100
+              or unit.lower() == "c" and not -60 <= value <= 150):
+            value = None
         unit = {"dig": None, "c": "°C", "%": "%"}[unit.lower()]
         yield Point(f"measurement_{index}", EH800_NAMES.get(index, f"Measurement {index}"),
                     value, unit, binary=binary)
@@ -140,14 +143,22 @@ def eh800_settings(data, read=True):
         value = None
         if read and silent < MAX_SILENT:
             try:
-                value = signed(usb.get_property(number)[4]) / scale
+                raw = checked_value(usb.get_property(number), number)
+                if low <= raw <= high:
+                    value = raw / scale
+                silent = 0
+            except ValueError:
+                # One invalid response must not populate a control or hide later points.
                 silent = 0
             except (OSError, RuntimeError):
                 silent += 1
         setting = None
         if number in WRITABLE_PROPERTIES and data.get("allow_writes") is True:
             setting = Setting(low / scale, high / scale, step / scale)
-        yield Point(f"setting_{number}", name, value, "°C" if scale == 10 else None, setting=setting)
+        unit = "°C" if scale == 10 else None
+        if number == 134:
+            unit = "K"  # Temperature difference, not an absolute temperature.
+        yield Point(f"setting_{number}", name, value, unit, setting=setting)
 
 
 def eh800_property(key):
@@ -300,7 +311,11 @@ def reading(data, key):
         usb = OumanUSB(data["device"])
         with usb.lock:
             usb.verify_write_identity()
-            return signed(usb.get_property(number)[4]) / scale
+            raw = checked_value(usb.get_property(number), number)
+            _, _, low, high, step, _ = next(p for p in EH800_SETTINGS if p[0] == number)
+            if not low <= raw <= high or (raw - low) % step:
+                raise ValueError("Invalid panel comparison")
+            return raw / scale
     raise ValueError("This profile is monitoring only")
 
 

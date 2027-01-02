@@ -31,7 +31,7 @@
       },
       "setpoints": {
         "title": "Optional controls for {model}",
-        "description": "Leave changes off to start monitoring. To enable controls, check the device and enter a setting from its own panel. Open HVAC compares it with a fresh reading. Only the Airfi fan level or the supported L1 settings on an EH-800B running 3.1.3 are available.",
+        "description": "Leave changes off to start monitoring. To enable controls, check the device and enter a setting from its own panel. Open HVAC compares it with a fresh reading. This enables the Airfi fan level or 14 L1 settings on the EH-800B running 3.1.3, including supply limits, curve, fixed target and tuning. Manual valve control stays off.",
         "data": {
           "allow_writes": "Allow changes to settings",
           "confirmed": "I checked the model, version and address on the controller",
@@ -64,7 +64,7 @@
     "step": {
       "controls": {
         "title": "Manage controls for {model}",
-        "description": "Clear the first box and save to return to monitoring, even if the device is offline. To enable changes, verify the model and firmware and enter the current fan level or L1 setting from the device panel.",
+        "description": "Clear the first box and save to return to monitoring, even if the device is offline. To enable changes, verify the model and firmware and enter the current fan level or L1 setting from the device panel. For an EH-800B running 3.1.3 this enables 14 L1 settings including supply limits, curve, fixed target and tuning. Manual valve control stays off.",
         "data": {
           "allow_writes": "Enable controls for this device",
           "confirmed": "I verified the connected device and its firmware",

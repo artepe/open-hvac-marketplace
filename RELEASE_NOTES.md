@@ -1,13 +1,17 @@
-## Upgrading from 1.2.1 or earlier
+## Open HVAC 1.3.0
 
-**Existing control permissions expire.** Review your automations and dashboards before upgrading. At setup Open HVAC replaces affected controls with sensors. Re-enable supported controls in Configure only after checking the device panel.
+### EH-800B V3.1.3 over USB
 
-All 17 connection profiles remain available. Ouman Modbus TCP and both Ouflex profiles now monitor only. Optional controls are limited to the Airfi Model 60 fan level and four L1 settings on the Ouman EH-800B running 3.1.3. The manual valve command is no longer available.
+The optional L1 controls now cover 14 settings. The ten additions are supply minimum and maximum, curve points A, C, D and E, summer shutoff, maximum rate of supply change, fixed supply target and fine adjustment. Curve B and the three tuning settings remain available. Curve points use their order on the controller because their outdoor coordinates can change.
 
-## Other changes
+**Before upgrading**, back up Home Assistant and check dashboards and automations. Previous EH-800B permissions expire. The affected controls return to sensors until you choose Configure and compare a current setting with the controller panel. Check entity IDs after changing permissions. Airfi fan permissions granted in 1.2.2 remain valid.
 
-New MODBUS-200 connections require confirmation of independent alarm delivery. The card can silence the local buzzer even during monitoring.
+The five-point curve and supply limits are checked on the controller. An unconfirmed write is never repeated automatically. Manual valve position stays read only. There are no new control paths on the other profiles.
 
-Ouflex now reports invalid binary readings as unavailable. Airfi updates the requested and reported fan levels together after successful readback. Setup catches duplicate TCP connections without using the host address as a new device ID.
+### Service Desk
 
-[Installation, supported versions and limitations](https://github.com/artepe/open-hvac-marketplace/tree/1.2.2#readme)
+Only live observations feed the panel, baseline and report. Reopening or refreshing a view cannot turn a cached value into a new trend point. Missing readings interrupt the line. A real zero remains visible.
+
+All 17 connection profiles are retained. The automated checks exercise the installer and device replies without operating a heating system.
+
+[Installation, supported versions and limitations](https://github.com/artepe/open-hvac-marketplace/tree/1.3.0#readme)

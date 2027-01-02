@@ -2,7 +2,7 @@
 
 Monitor Ouman heating, Airfi ventilation and NIBE heat pumps over a local network or serial connection. Open HVAC provides **17 connection profiles** and a **Service Desk** panel for administrators to compare readings before and after a service visit.
 
-**Upgrading to 1.2.2?** Back up Home Assistant and review your automations first. Earlier control permissions expire. Open HVAC replaces affected number, select and switch entities with sensors when the entry loads. Check dashboards, scripts and automations that use those entity IDs. Only the two profiles described under [Optional controls](#optional-controls) can regain controls.
+**Version 1.3.0 in source.** [Check the version you installed](https://github.com/artepe/open-hvac-marketplace/releases/latest). Version 1.2.2 includes only the P, I, D and curve B controls on the EH-800B. The expanded controls below require 1.3.0. Back up Home Assistant before upgrading. Existing EH-800B permissions expire when the new version loads. Check dashboards and automations that use the affected entity IDs. Airfi permissions from 1.2.2 remain valid.
 
 <!-- ha-marketplace:exclude-start -->
 ## Install
@@ -37,9 +37,9 @@ A manual installation uses the same `custom_components/open_hvac` folder. Keep a
 
 1. After restarting, [add Open HVAC](https://my.home-assistant.io/redirect/config_flow_start/?domain=open_hvac) or choose **Settings → Devices & services → Add integration → Open HVAC**. Check the exact model and application version on the controller.
 2. Select the connection and enter the details below. Use one entry per serial port, TCP unit or UDP listening port. Leave optional controls off. Compare two updates with the panel on the device.
-3. As an administrator, open **Open HVAC** in the sidebar. Choose **Set baseline** before service and **Changed** afterwards. The example below uses simulated equipment.
+3. As an administrator, open **Open HVAC** in the sidebar. Choose **Set baseline** before service and **Changed** afterwards.
 
-![Service Desk showing four simulated devices, a temperature trend and readings before and after service](https://raw.githubusercontent.com/artepe/Open-HVAC/9ccc6078cb2c9b04976b03e35907bf64050641bd/docs/service-desk.png)
+Service Desk uses readings from the connected devices. Each point shows the last observed value or appears as unavailable. Refreshing the panel does not add another observation to a trend. Equal readings at different poll times are preserved. A missing reading interrupts the line. The panel samples the latest available observations while open and is not a permanent history database.
 
 **USB and RS-232.** Close other serial tools and use the device path visible inside Home Assistant, preferably under `/dev/serial/by-id/`. For a gateway, check the selected unit ID and the serial settings at both ends.
 
@@ -56,11 +56,28 @@ All profiles start in monitoring mode. Ouman Modbus TCP, Ouflex, Ouflex A, nativ
 | Supported device | Available changes | Limits |
 | --- | --- | --- |
 | Airfi Model 60 | Ordinary fan level, 1 to 5 | Verify the nameplate. Version numbers alone do not identify the model. Another controller may change the level again. [Device test notes](https://github.com/artepe/Open-HVAC/blob/9ccc6078cb2c9b04976b03e35907bf64050641bd/tools/airfi/README.md) |
-| Ouman EH-800B V3.1.3 over USB | L1 P band (56), I time (57), D time (58) and the heating curve point at −10 °C (69) | The driver checks the model and firmware before writing. These settings affect heating. The curve test changed the calculated supply temperature and the connection later dropped. [Device test notes](https://github.com/artepe/Open-HVAC/blob/9ccc6078cb2c9b04976b03e35907bf64050641bd/docs/PID_KNOWN_ISSUES.md) |
+| Ouman EH-800B V3.1.3 over USB | 14 L1 settings listed below | Model, version, current value and controller limits are checked before a change. Manual valve position 92 is read only. [Device test notes](https://github.com/artepe/Open-HVAC/blob/ef59ea5660d29b36729a3aadc6da3fb0b9fdf30c/docs/ouman/eh800b/README.md) |
+
+### EH-800B L1 controls
+
+| Settings | Property numbers | Conditions |
+| --- | --- | --- |
+| Supply minimum and maximum | 54, 55 | Minimum must be below maximum. |
+| P band, I time and D time | 56, 57, 58 | Check the response on the controller after tuning. |
+| Five supply temperatures on the heating curve | 67, 69, 71, 73, 75 | Points A through E follow the outdoor coordinates configured on the unit. Check their temperatures on the panel. |
+| Summer shutoff and maximum rate of supply change | 91, 126 | Use the units and limits on the panel. |
+| Fixed supply target | 127 | Within the current L1 limits. This does not select fixed control mode. |
+| Fine adjustment | 134 | A temperature difference from −4 to +4 K, in steps of 0.1 K. |
+
+Curve changes require an active five-point curve, strictly increasing outdoor coordinates and a resulting supply curve that does not rise as the outdoor temperature increases. Every supply point must remain within the current L1 limits. Check the curve, operating mode and limits on the device if a change is refused. No curve type, outdoor coordinate or mode is changed.
+
+The [controller bench record](https://github.com/artepe/Open-HVAC/blob/ef59ea5660d29b36729a3aadc6da3fb0b9fdf30c/docs/ouman/eh800b/README.md) covers USB changes, readback and restoration on one EH-800B V3.1.3. It does not confirm the physical response of a heating system. Manual valve position remains excluded because the bench record describes delayed movement after a test.
+
+### Enable and verify changes
 
 Use **Configure** on the integration entry to enable controls. Confirm the model, version and address and enter a current setting from the controller panel. It must match a fresh reading. Record original values before making changes. Enabling controls replaces the corresponding sensors with number or select entities.
 
-Check the device after each change. If confirmation fails, inspect the panel before trying again. There is no automatic rollback. Avoid repeated writes, which can wear out flash memory. Clear the controls checkbox and save to return to monitoring.
+The driver sends at most one change and reads the setting back separately. Check the device after each change. If confirmation fails, inspect the panel before trying again. There is no automatic rollback. Avoid repeated writes, which can wear out flash memory. Clear the controls checkbox and save to return to monitoring.
 
 ## Help and updates
 
@@ -68,6 +85,6 @@ If setup fails, check the exact firmware, access to the serial port, the gateway
 
 [Report a problem](https://github.com/artepe/open-hvac-marketplace/issues) with the Home Assistant and integration versions, controller model, firmware, connection type and steps to reproduce it. Remove addresses, serial numbers and site names. See [releases](https://github.com/artepe/open-hvac-marketplace/releases) for upgrade notes.
 
-This repository contains the installable integration, its drivers and simulated tests. The [Open-HVAC project](https://github.com/artepe/Open-HVAC) also contains separate tools with different capabilities. The table above describes this Marketplace package.
+Only the integration and its drivers are installed. Test fixtures stay outside the integration. The [Open-HVAC project](https://github.com/artepe/Open-HVAC) also contains separate tools with different capabilities. The table above describes this Marketplace package.
 
 An independent project distributed under the [MIT License](https://github.com/artepe/open-hvac-marketplace/blob/main/LICENSE). No affiliation with Ouman, Airfi or NIBE.

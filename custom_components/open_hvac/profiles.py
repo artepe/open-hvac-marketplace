@@ -1,7 +1,7 @@
 """Supported combinations of controller, firmware and transport."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ipaddress import IPv4Address
 import json
 from os.path import realpath
@@ -31,8 +31,8 @@ PROFILES = {
     "f1355": "NIBE F1355 · NibeGW",
 }
 CONTROLLABLE = ("eh800", "airfi60")
-# Permissions from previous builds covered a different set of settings.
-CONTROL_VERSION = 2
+# Only the Ouman control scope has changed. Do not silently expand an old grant.
+CONTROL_VERSION = {"eh800": 3, "airfi60": 2}
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,8 @@ class Point:
     state_class: str | None = None
     setting: Setting | None = None
     attributes: dict | None = None
+    # Packet time for push data. Unchanged values need not wake HA state listeners.
+    observed_ms: int | None = field(default=None, compare=False)
 
 
 def registers(model, firmware):
@@ -93,7 +95,7 @@ def writes_enabled(entry):
     return (
         entry.data["profile"] in CONTROLLABLE
         and entry.options.get("allow_writes") is True
-        and entry.options.get("control_version") == CONTROL_VERSION
+        and entry.options.get("control_version") == CONTROL_VERSION[entry.data["profile"]]
     )
 
 

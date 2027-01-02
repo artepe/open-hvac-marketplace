@@ -74,7 +74,8 @@ async def check_controls(hass, entry, setting, value, expected):
     result = await options.async_configure(form["flow_id"], answer)
     assert result["type"] == "create_entry", result
     await settle(hass, entry)
-    assert entry.options["control_version"] == 2 and entry.options["allow_writes"] is True
+    version = 3 if entry.data["profile"] == "eh800" else 2
+    assert entry.options["control_version"] == version and entry.options["allow_writes"] is True
     assert {k for k, point in entry.runtime_data.data.items() if point.setting} == expected
     domain = "number" if setting.startswith("setting_") else "select"
     assert len(hass.states.async_all(domain)) == len(expected)
@@ -154,7 +155,12 @@ async def exercise(hass):
         elif profile == "airfi60":
             await check_controls(hass, entry, "fan_level", 3, {"fan_level"})
         elif profile == "eh800":
-            await check_controls(hass, entry, "setting_56", 30, {f"setting_{n}" for n in (56, 57, 58, 69)})
+            manager.async_update_entry(entry, options={"allow_writes": True, "control_version": 2})
+            assert await manager.async_reload(entry.entry_id)
+            await settle(hass, entry)
+            assert_monitoring(hass, entry)
+            ids = (54, 55, 56, 57, 58, 67, 69, 71, 73, 75, 91, 126, 127, 134)
+            await check_controls(hass, entry, "setting_134", -0.5, {f"setting_{n}" for n in ids})
         assert await manager.async_unload(entry.entry_id)
 
     with patch.object(ouman, "tcp_client") as client:
@@ -203,7 +209,9 @@ async def exercise(hass):
     # Keep the actual identity check, but replace every serial operation.
     driver = ouman.OumanUSB("/dev/test-eh800")
     driver.measurements = Mock(return_value=[(20, "C")] * 27 + [(1, "dig")])
-    driver.get_property = Mock(side_effect=lambda n: (n, "", 0, 1000, 30))
+    values = {54: 200, 55: 700, 56: 30, 57: 60, 58: 0, 67: 600, 69: 500, 71: 400,
+              73: 300, 75: 200, 91: 20, 92: 0, 126: 5, 127: 400, 134: 65531}
+    driver.get_property = Mock(side_effect=lambda n: (n, "L1", -40, 1000, values[n]))
     driver._command = Mock(return_value="Device: OUMAN EH-800B V3.1.3\r\n")
     driver.property = Mock()
     with patch.object(ouman, "OumanUSB", return_value=driver):
@@ -246,6 +254,14 @@ async def exercise(hass):
             receiver.datagram_received(packet, ("192.0.2.1", 5000))
             await settle(hass, entry)
             assert entry.runtime_data.data[key].value == expected
+            visit = entry.runtime_data.visit
+            snapshot = visit.snapshot(entry.runtime_data)
+            point = next(p for p in snapshot["points"] if p["key"] == key)
+            assert point["observed_ms"] > 0 and point["value"] == expected
+            assert visit.snapshot(entry.runtime_data) == snapshot
+            receiver.expire(force=True)
+            assert all(p["observed_ms"] is None and p["value"] is None
+                       for p in visit.snapshot(entry.runtime_data)["points"])
             assert_monitoring(hass, entry)
             assert await manager.async_unload(entry.entry_id)
             transport.close.assert_called_once()
